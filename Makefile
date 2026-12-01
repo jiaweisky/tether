@@ -1,4 +1,4 @@
-.PHONY: help sync test lint typecheck check run build release wheel clean
+.PHONY: help sync test lint format typecheck check run build release wheel clean
 
 PYTHON ?= uv run
 
@@ -26,6 +26,9 @@ test:  ## Run tests
 
 lint:  ## Ruff check
 	$(PYTHON) ruff check .
+
+format:  ## Ruff format (rewrite in place)
+	$(PYTHON) ruff format .
 
 typecheck:  ## Mypy type check
 	$(PYTHON) mypy src

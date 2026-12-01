@@ -32,7 +32,9 @@ dev = [
   "pytest>=8",
   "pytest-asyncio>=0.23",
   "respx>=0.21",
-  "ruff>=0.5",
+  # Pinned: the formatter's line-breaking rules change between minor releases,
+  # which would silently reformat the whole tree on the next sync.
+  "ruff==0.17.0",
   "mypy>=1.10",
 ]
 

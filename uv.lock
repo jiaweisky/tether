@@ -1808,7 +1808,7 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6" },
     { name = "qrcode", specifier = ">=7.4" },
     { name = "respx", marker = "extra == 'dev'", specifier = ">=0.21" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.5" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = "==0.17.0" },
     { name = "structlog", specifier = ">=24" },
     { name = "tenacity", specifier = ">=8" },
     { name = "websockets", specifier = ">=12" },

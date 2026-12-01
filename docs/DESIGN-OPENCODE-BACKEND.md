@@ -110,8 +110,8 @@ HttpAgentClient = AgentdBackend
 
 ```python
 class AgentBackend(Protocol):
-    endpoint_id: str                 # ServerEndpoint.id
-    profile: BackendProfile          # profile.backend_id 是后端类型
+    endpoint_id: str  # ServerEndpoint.id
+    profile: BackendProfile  # profile.backend_id 是后端类型
 
     async def aclose(self) -> None: ...
 
@@ -121,9 +121,7 @@ class AgentBackend(Protocol):
     async def config_summary(self, *, location: str | None = None) -> ConfigSummary: ...
     async def list_agents(self, *, location: str | None = None) -> list[AgentInfo]: ...
     async def list_models(self, *, location: str | None = None) -> list[ModelInfo]: ...
-    async def agent_tools(
-        self, agent: str, *, location: str | None = None
-    ) -> list[ToolInfo]: ...
+    async def agent_tools(self, agent: str, *, location: str | None = None) -> list[ToolInfo]: ...
     async def active_sessions(self) -> set[str]: ...
 
     # session
@@ -160,20 +158,14 @@ class AgentBackend(Protocol):
     async def turn_snapshot(
         self, sid: str, *, after_message_id: str | None = None
     ) -> TurnSnapshot: ...
-    async def session_replay(
-        self, sid: str, *, after_seq: int = -1
-    ) -> list[Event]: ...
+    async def session_replay(self, sid: str, *, after_seq: int = -1) -> list[Event]: ...
 
     # interaction
     async def reply_permission(
         self, sid: str, rid: str, *, reply: str, message: str | None = None
     ) -> None: ...
-    async def reply_question(
-        self, sid: str, rid: str, answer: QuestionAnswer
-    ) -> None: ...
-    async def reject_question(
-        self, sid: str, rid: str, *, message: str | None = None
-    ) -> None: ...
+    async def reply_question(self, sid: str, rid: str, answer: QuestionAnswer) -> None: ...
+    async def reject_question(self, sid: str, rid: str, *, message: str | None = None) -> None: ...
     async def list_permissions(
         self, *, locations: Sequence[str] | None = None
     ) -> list[PendingPermission]: ...
@@ -211,11 +203,12 @@ class PromptFile:
     mime: str | None = None
     description: str | None = None
 
+
 @dataclass(frozen=True)
 class PermissionRule:
     action: str
     resource: str = "*"
-    effect: str = "ask"      # allow | deny | ask
+    effect: str = "ask"  # allow | deny | ask
 ```
 
 `create_session(permissions=...)` 的语义：
@@ -273,6 +266,7 @@ class QuestionOption:
     value: str
     description: str = ""
 
+
 @dataclass
 class QuestionItem:
     key: str
@@ -290,13 +284,14 @@ class QuestionItem:
 ```python
 @dataclass
 class BackendDescription:
-    backend_id: str              # "agentd" | "opencode"
-    endpoint_id: str             # ServerEndpoint.id
+    backend_id: str  # "agentd" | "opencode"
+    endpoint_id: str  # ServerEndpoint.id
     version: str | None = None
     pid: int | None = None
     urls: list[str] = field(default_factory=list)
     locations: list[str] = field(default_factory=list)
-    detail: ConfigSummary | None = None   # 类型化的安全摘要，不是原始配置
+    detail: ConfigSummary | None = None  # 类型化的安全摘要，不是原始配置
+
 
 @dataclass
 class ConfigSummary:
@@ -317,7 +312,7 @@ class ConfigSummary:
 ```python
 @dataclass(frozen=True)
 class BackendProfile:
-    backend_id: str                  # "agentd"（go-agent-sdk/cmd/agentd）| "opencode"
+    backend_id: str  # "agentd"（go-agent-sdk/cmd/agentd）| "opencode"
     display_name: str
     supports_tool_discovery: bool
     supports_session_replay: bool
@@ -384,23 +379,41 @@ model.selected              # 可选事件；后端 UI/其他客户端切换了�
 
 ```python
 EventType = Literal[
-    "server.connected", "turn.status",
-    "text.started", "text.delta", "text.ended",
-    "reasoning.started", "reasoning.delta", "reasoning.ended",
-    "step.started", "step.ended", "step.failed",
-    "tool.called", "tool.progress", "tool.success", "tool.failed",
-    "compaction.started", "compaction.delta", "compaction.ended",
-    "permission.asked", "permission.replied",
-    "question.asked", "question.replied", "question.rejected",
-    "attachment.omitted", "title.updated", "model.selected",
+    "server.connected",
+    "turn.status",
+    "text.started",
+    "text.delta",
+    "text.ended",
+    "reasoning.started",
+    "reasoning.delta",
+    "reasoning.ended",
+    "step.started",
+    "step.ended",
+    "step.failed",
+    "tool.called",
+    "tool.progress",
+    "tool.success",
+    "tool.failed",
+    "compaction.started",
+    "compaction.delta",
+    "compaction.ended",
+    "permission.asked",
+    "permission.replied",
+    "question.asked",
+    "question.replied",
+    "question.rejected",
+    "attachment.omitted",
+    "title.updated",
+    "model.selected",
 ]
+
 
 @dataclass(frozen=True)
 class Event:
     id: str
     type: EventType
     session_id: str | None
-    data: EventData          # 下面表格定义的 typed union
+    data: EventData  # 下面表格定义的 typed union
     durable: DurableRef | None = None
 ```
 
@@ -445,9 +458,11 @@ class StatusInfo:
     message: str | None = None
     next: int | None = None
 
+
 @dataclass(frozen=True)
 class TextPart:
     text: str
+
 
 @dataclass(frozen=True)
 class FilePart:
@@ -455,7 +470,9 @@ class FilePart:
     mime: str | None = None
     name: str | None = None
 
+
 ToolPart = TextPart | FilePart
+
 
 @dataclass(frozen=True)
 class ToolStructured:
@@ -1033,7 +1050,7 @@ OpenCode 的 `Config.Info` 包含 `providers`，provider 配置里可能有 `hea
 ```python
 @dataclass(frozen=True)
 class ServerEndpoint:
-    id: str                      # 稳定标识，Route 持久化使用；省略时默认取 name
+    id: str  # 稳定标识，Route 持久化使用；省略时默认取 name
     name: str
     backend: Literal["agentd", "opencode"]  # "agentd" = go-agent-sdk/cmd/agentd
     base_url: str
@@ -1116,10 +1133,10 @@ token: ${OPENCODE_PASSWORD}   # opencode 适配器解释为 Basic password
 在 `Route` 增加：
 
 ```python
-endpoint: str | None = None   # ServerEndpoint.id；旧 route 为 None
-backend: str = "agentd"       # "agentd" = go-agent-sdk/cmd/agentd
-location: str | None = None   # OpenCode 的 session directory；agentd 为 None
-last_seq: int = -1            # 最近一次 durable aggregate seq；旧 route / 新 session 为 -1
+endpoint: str | None = None  # ServerEndpoint.id；旧 route 为 None
+backend: str = "agentd"  # "agentd" = go-agent-sdk/cmd/agentd
+location: str | None = None  # OpenCode 的 session directory；agentd 为 None
+last_seq: int = -1  # 最近一次 durable aggregate seq；旧 route / 新 session 为 -1
 ```
 
 `last_seq` 是 replay cursor 的核心状态：
@@ -1202,7 +1219,7 @@ projects:
 class ProjectLease:
     project_id: str
     endpoint_id: str
-    backend: str                 # "agentd" | "opencode"
+    backend: str  # "agentd" | "opencode"
     server_base: str
     working_directory: str | None  # opencode: worktree directory；agentd: view dir
     ephemeral: bool = False
