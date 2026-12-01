@@ -15,7 +15,7 @@ from collections.abc import Callable
 from typing import Any, Protocol
 
 from tether.capabilities import Capabilities, MarkdownLevel
-from tether.connector import Unsupported
+from tether.connector import StreamExpired, Unsupported
 from tether.connectors.base import BaseConnector
 from tether.models import (
     Attachment,
@@ -294,6 +294,22 @@ class WeComConnector(BaseConnector):
         )
         self._welcome_text = welcome_text
         self._frames: dict[str, Any] = {}
+        # Conversations whose current streamed message has passed WeCom's
+        # 10-minute update window. The frame's req_id is useless for reply_stream
+        # once expired, so replies fall back to proactive send_message until the
+        # next inbound callback opens a fresh window.
+        self._expired: set[str] = set()
+
+    @staticmethod
+    def _is_stream_expired(exc: Exception) -> bool:
+        """Whether an SDK error means the streamed message can no longer update.
+
+        WeCom returns errcode 846608 ("stream message update expired") once a
+        streamed reply is older than 10 minutes. The SDK wraps it in a
+        RuntimeError whose text carries the errcode.
+        """
+        text = str(exc)
+        return "846608" in text or "update expired" in text.lower()
 
     # -- lifecycle ---------------------------------------------------------
     async def _connect(self) -> None:
@@ -340,9 +356,18 @@ class WeComConnector(BaseConnector):
         return super().supports_streaming(conv) and conv.key in self._frames
 
     # -- inbound handlers --------------------------------------------------
+    def _remember_frame(self, conv: Conversation, frame: Any) -> None:
+        """Store the callback that later replies will use as their passive slot.
+
+        Each inbound callback starts a fresh 10-minute reply window, so a
+        conversation previously marked expired can stream again from here.
+        """
+        self._frames[conv.key] = frame
+        self._expired.discard(conv.key)
+
     async def _on_text(self, frame: Any) -> None:
         conv = self._conversation(frame)
-        self._frames[conv.key] = frame
+        self._remember_frame(conv, frame)
         body = _body(frame)
         quote_text, quote_media = self._quote_parts(body)
         text = _with_quote(str(_get(body, "text", "content", default="")).strip(), quote_text)
@@ -361,7 +386,7 @@ class WeComConnector(BaseConnector):
 
     async def _on_media(self, frame: Any) -> None:
         conv = self._conversation(frame)
-        self._frames[conv.key] = frame
+        self._remember_frame(conv, frame)
         body = _body(frame)
         msgtype = str(body.get("msgtype", "file"))
         kind = _kind_for(msgtype)
@@ -380,7 +405,7 @@ class WeComConnector(BaseConnector):
 
     async def _on_voice(self, frame: Any) -> None:
         conv = self._conversation(frame)
-        self._frames[conv.key] = frame
+        self._remember_frame(conv, frame)
         body = _body(frame)
 
         # Voice messages usually carry platform-recognised text; if they do, that
@@ -410,7 +435,7 @@ class WeComConnector(BaseConnector):
 
     async def _on_mixed(self, frame: Any) -> None:
         conv = self._conversation(frame)
-        self._frames[conv.key] = frame
+        self._remember_frame(conv, frame)
         body = _body(frame)
         items = _get(body, "mixed", "msg_item", default=None) or body.get("msg_item") or []
         text, attachments = self._mixed_parts(items)
@@ -485,29 +510,70 @@ class WeComConnector(BaseConnector):
         log.info("wecom_lifecycle", detail=str(args[0]) if args else "")
 
     # -- outbound primitives ----------------------------------------------
+    def _reply_frame(self, conv: Conversation) -> Any:
+        """The frame to reply into, or ``None`` once the stream has expired.
+
+        An expired frame's req_id is rejected for every passive reply, so
+        callers fall through to a proactive send.
+        """
+        if conv.key in self._expired:
+            return None
+
+        return self._frames.get(conv.key)
+
     async def _send_text(
         self, conv: Conversation, text: str, reply_to: str | None, *, final: bool = True
     ) -> str:
-        frame = self._frames.get(conv.key)
+        frame = self._reply_frame(conv)
+        if frame is None:
+            return await self._push_text(conv, text)
+
         stream_id = self._sdk.generate_stream_id()
 
-        if frame is not None:
-            # finish closes the streamed message; interim frames keep it open so
-            # later updates append to the same message.
+        # finish closes the streamed message; interim frames keep it open so
+        # later updates append to the same message.
+        try:
             await self._sdk.reply_stream(frame, stream_id, text, finish=final)
-        else:
-            await self._sdk.send_message(
-                conv.id, {"msgtype": "markdown", "markdown": {"content": text}}
-            )
+        except Exception as exc:  # noqa: BLE001 - map expiry, re-raise the rest
+            if not self._is_stream_expired(exc):
+                raise
+            self._expire(conv)
+            return await self._push_text(conv, text)
 
         return stream_id
 
+    async def _push_text(self, conv: Conversation, text: str) -> str:
+        """Send text proactively, without a passive reply slot.
+
+        Returns an empty ref: no stream was opened, so nothing can be updated.
+        """
+        await self._sdk.send_message(
+            conv.id, {"msgtype": "markdown", "markdown": {"content": text}}
+        )
+        return ""
+
+    def _expire(self, conv: Conversation) -> None:
+        """Mark the conversation's streamed message as no longer updatable."""
+        if conv.key not in self._expired:
+            self._expired.add(conv.key)
+            log.info("wecom_stream_expired", conversation=conv.key)
+
     async def _update_text(self, ref, text: str, *, final: bool = True) -> None:  # noqa: ANN001
-        frame = self._frames.get(ref.conversation.key)
+        conv = ref.conversation
+        if conv.key in self._expired:
+            raise StreamExpired("streamed message expired; send a fresh message")
+
+        frame = self._reply_frame(conv)
         if frame is None:
             raise Unsupported("no active frame to stream an update")
 
-        await self._sdk.reply_stream(frame, ref.id, text, finish=final)
+        try:
+            await self._sdk.reply_stream(frame, ref.id, text, finish=final)
+        except Exception as exc:  # noqa: BLE001 - map expiry, re-raise the rest
+            if not self._is_stream_expired(exc):
+                raise
+            self._expire(conv)
+            raise StreamExpired("streamed message expired; send a fresh message") from exc
 
     async def send_card(
         self,
@@ -526,7 +592,7 @@ class WeComConnector(BaseConnector):
         """
         payload = _card_payload(card)
 
-        frame = self._frames.get(conv.key)
+        frame = self._reply_frame(conv)
         if frame is not None:
             # A standalone passive reply renders the card; the streamed-card
             # combination is delivered unreliably by the long-connection bot, so
@@ -577,7 +643,7 @@ class WeComConnector(BaseConnector):
     async def _send_card(self, conv: Conversation, card: Card) -> str:
         payload = _card_payload(card)
 
-        frame = self._frames.get(conv.key)
+        frame = self._reply_frame(conv)
         if frame is not None:
             await self._sdk.reply_template_card(frame, payload)
         else:
@@ -595,7 +661,7 @@ class WeComConnector(BaseConnector):
         filename = _filename(media.name, media.mime, media_type)
         media_id = await self._sdk.upload_media(media.data, media_type, filename)
 
-        frame = self._frames.get(conv.key)
+        frame = self._reply_frame(conv)
         if frame is not None:
             try:
                 await self._sdk.reply_media(frame, media_type, media_id)

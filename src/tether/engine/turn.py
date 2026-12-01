@@ -54,7 +54,7 @@ from tether.agent.events import (
 )
 from tether.agent.usage import UsageTokens, parse_usage
 from tether.config import Config
-from tether.connector import IMConnector
+from tether.connector import IMConnector, StreamExpired
 from tether.engine import hitl
 from tether.engine.media_egress import (
     MediaEgress,
@@ -720,8 +720,24 @@ class TurnEngine:
             await self.connector.update(self._sent_ref, plan)
         except RateLimited:
             raise
+        except StreamExpired:
+            # The platform closed this streamed message, so it can never be
+            # updated again. Stop refreshing in place and drop the ref; the final
+            # frame then arrives as one fresh message. An interim frame is not
+            # re-sent because that content is already visible in the stale
+            # stream — re-sending it would duplicate the partial answer.
+            log.info("stream_expired", conversation=self.conv.key)
+            self.controller.disable_live()
+            self._sent_ref = None
+            if plan.final:
+                self._sent_ref = await self.connector.send(self.conv, plan)
         except Exception:  # noqa: BLE001 - any update failure: send a fresh message
+            # The ref may be unusable (a rejected edit, a stale message id, ...).
+            # Send this frame as a new message and stop refreshing in place, so a
+            # permanently failing update does not emit one full copy per interim
+            # frame.
             log.warning("stream_update_failed", exc_info=True)
+            self.controller.disable_live()
             self._sent_ref = await self.connector.send(self.conv, plan)
 
     async def _send_notice(self, text: str) -> None:

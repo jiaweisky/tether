@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from tether.connector import Unsupported
+from tether.connector import StreamExpired, Unsupported
 from tether.connectors.wecom.connector import WeComConnector
 from tether.models import (
     Attachment,
@@ -17,6 +17,7 @@ from tether.models import (
     MediaSegment,
     OutboundPlan,
     RichMedia,
+    SentRef,
     TextSegment,
 )
 
@@ -641,3 +642,100 @@ def test_aibot_sdk_sets_the_reconnect_ceiling(monkeypatch):
     assert AibotSDK("id", "sec")._ensure_client()._ws_manager._reconnect_max_delay == 30000
     tuned = AibotSDK("id", "sec", reconnect_max_ms=5000)._ensure_client()
     assert tuned._ws_manager._reconnect_max_delay == 5000
+
+
+# -- stream expiry (WeCom errcode 846608) ---------------------------------
+
+
+class ExpiringSDK(FakeWeComSDK):
+    """SDK that rejects any reply to a streamed message as expired."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.expired = True
+
+    async def reply_stream(self, frame, stream_id, content, finish, msg_item=None):
+        if self.expired:
+            raise RuntimeError(
+                "Reply ack error: errcode=846608, errmsg=stream message update expired "
+                "(>10 minutes), cannot update"
+            )
+        await super().reply_stream(frame, stream_id, content, finish, msg_item)
+
+
+async def started_connector(sdk):
+    connector = WeComConnector(bot_id="bot", secret="sec", sdk=sdk)
+
+    async def emit(item):
+        pass
+
+    await connector.start(emit)
+    await sdk.emit("message", text_frame("hi"))
+    return connector
+
+
+@pytest.mark.asyncio
+async def test_expired_update_raises_stream_expired():
+    sdk = ExpiringSDK()
+    connector = await started_connector(sdk)
+    conv = Conversation(channel="wecom", kind="direct", id="u1")
+
+    ref = SentRef(id="stream-1", conversation=conv)
+    with pytest.raises(StreamExpired):
+        await connector.update(ref, OutboundPlan(segments=[TextSegment(text="part 2")]))
+
+    # The failed update marks the conversation expired for the rest of the turn.
+    assert conv.key in connector._expired
+
+
+@pytest.mark.asyncio
+async def test_send_after_expiry_skips_reply_stream():
+    sdk = ExpiringSDK()
+    connector = await started_connector(sdk)
+    conv = Conversation(channel="wecom", kind="direct", id="u1")
+    connector._expire(conv)
+
+    await connector.send(conv, OutboundPlan(segments=[TextSegment(text="final")], final=True))
+
+    assert sdk.streams == []
+    assert sdk.sent[-1][1]["markdown"]["content"] == "final"
+
+
+@pytest.mark.asyncio
+async def test_expired_stream_falls_back_to_proactive_send():
+    sdk = ExpiringSDK()
+    connector = await started_connector(sdk)
+    conv = Conversation(channel="wecom", kind="direct", id="u1")
+
+    ref = SentRef(id="stream-1", conversation=conv)
+    with pytest.raises(StreamExpired):
+        await connector.update(ref, OutboundPlan(segments=[TextSegment(text="part 2")]))
+
+    # After the expiry is observed, a later send must go proactive, not stream.
+    await connector.send(conv, OutboundPlan(segments=[TextSegment(text="part 3")], final=True))
+    assert any(
+        body["msgtype"] == "markdown" and body["markdown"]["content"] == "part 3"
+        for _, body in sdk.sent
+    )
+
+
+@pytest.mark.asyncio
+async def test_new_inbound_message_restores_streaming():
+    """Each inbound callback opens a fresh 10-minute window, so streaming resumes."""
+    sdk = ExpiringSDK()
+    connector = await started_connector(sdk)
+    conv = Conversation(channel="wecom", kind="direct", id="u1")
+
+    ref = SentRef(id="stream-1", conversation=conv)
+    with pytest.raises(StreamExpired):
+        await connector.update(ref, OutboundPlan(segments=[TextSegment(text="part 2")]))
+    assert conv.key in connector._expired
+
+    # The user sends a new message; the SDK now accepts replies again.
+    sdk.expired = False
+    await sdk.emit("message", text_frame("hi again"))
+    assert conv.key not in connector._expired
+
+    await connector.send(conv, OutboundPlan(segments=[TextSegment(text="answer")], final=True))
+    assert sdk.streams[-1][1] == "answer"
+    assert all(body["markdown"]["content"] != "answer" for _, body in sdk.sent)

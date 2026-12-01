@@ -175,7 +175,10 @@ class StreamingController:
 
     async def _maybe_idle_progress(self) -> None:
         """When the turn is quiet, show a "working" hint so it doesn't look stalled."""
-        if self._closed or self._idle_progress_s <= 0 or not self.snapshot():
+        if self._closed or self._live_disabled or self._idle_progress_s <= 0:
+            return
+
+        if not self.snapshot():
             return
 
         waiter = asyncio.ensure_future(self._wake.wait())
@@ -186,7 +189,7 @@ class StreamingController:
             if not waiter.done():
                 waiter.cancel()
 
-        if self._closed or self._wake.is_set() or not self.snapshot():
+        if self._closed or self._live_disabled or self._wake.is_set() or not self.snapshot():
             return
 
         self._status = self._idle_status
@@ -197,7 +200,17 @@ class StreamingController:
         except RateLimited:
             self._interval = min(self._max_interval, self._interval * self._backoff)
         except Exception:  # noqa: BLE001 - keep the turn alive
+            self.disable_live()
+
+    def disable_live(self) -> None:
+        """Stop refreshing in place; only the final flush is sent afterwards.
+
+        Used when the platform closed the streamed message (it will never accept
+        another update) or when an interim send failed for any other reason.
+        """
+        if not self._live_disabled:
             self._live_disabled = True
+            log.info("streaming_live_disabled")
 
     def _should_emit(self) -> bool:
         return self._dirty and not self._live_disabled and not self._closed
@@ -228,8 +241,7 @@ class StreamingController:
             self._interval = min(self._max_interval, self._interval * self._backoff)
             log.warning("streaming_rate_limited", interval=self._interval)
         except Exception:  # noqa: BLE001 - stop live updates; the final flush still sends
-            self._live_disabled = True
-            log.warning("streaming_emit_failed", exc_info=True)
+            self.disable_live()
 
     # -- lifecycle ---------------------------------------------------------
     def begin_segment(self) -> None:

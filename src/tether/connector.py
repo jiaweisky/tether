@@ -33,6 +33,16 @@ class Unsupported(Exception):
     """Raised by a connector when an optional primitive is unavailable."""
 
 
+class StreamExpired(Exception):
+    """Raised when the platform refuses to update a streamed message any more.
+
+    WeCom closes a streamed message 10 minutes after it was opened (errcode
+    846608). Retrying with the same frame/stream id can never succeed, so this is
+    distinguished from a rate limit: the caller must seal the stale message and
+    deliver the rest as a fresh message instead of retrying.
+    """
+
+
 @runtime_checkable
 class IMConnector(Protocol):
     name: str

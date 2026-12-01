@@ -26,6 +26,7 @@ from tether.agent.events import (
 )
 from tether.app import TetherApp
 from tether.config import Config
+from tether.connector import StreamExpired
 from tether.connectors.fake import FakeConnector
 from tether.metrics import metrics
 from tether.models import (
@@ -90,6 +91,17 @@ class FailingUpdateConnector(FakeConnector):
             raise RuntimeError("update failed")
 
         await super()._update_text(ref, text, final=final)
+
+
+class ExpiredStreamConnector(FakeConnector):
+    """A streaming channel whose streamed message stays expired (WeCom 846608).
+
+    WeCom returns 846608 on every update once the message is older than 10
+    minutes, so the failure is sticky rather than a one-off.
+    """
+
+    async def _update_text(self, ref, text, *, final=True) -> None:  # noqa: ANN001
+        raise StreamExpired("stream expired")
 
 
 class ReplyRecordingConnector(FakeConnector):
@@ -1500,3 +1512,38 @@ async def test_choice_form_uses_numbered_reply(tmp_path):
     await app._on_message(inbound("2", message_id="m2"))
 
     assert client.form_replies == [(sid, "frm_1", {"choice": "disable"})]
+
+
+@pytest.mark.asyncio
+async def test_expired_stream_delivers_answer_as_new_message(tmp_path):
+    """A streamed message past WeCom's 10-minute window must not swallow the answer.
+
+    The delta pace is kept above the flush interval so the turn really attempts
+    in-place refreshes: that is the path that used to emit one full copy of the
+    partial answer per interim frame.
+    """
+    config = Config()
+    config.streaming.min_interval_ms = 10
+    app, conn, client = await make_app(
+        tmp_path, config=config, connector=ExpiredStreamConnector()
+    )
+    await app._on_message(inbound("hi"))
+    sid = client.prompts[0]["sid"]
+
+    for i, delta in enumerate(["part one ", "part two ", "part three ", "and the rest"]):
+        await app._route_event(
+            Event(f"e{i}", TEXT_DELTA, {"delta": delta, "sessionID": sid})
+        )
+        # Let the streaming controller run an interim flush with each delta.
+        await asyncio.sleep(0.1)
+
+    await app._route_event(
+        Event("end", SESSION_STATUS, {"sessionID": sid, "status": {"type": "idle"}})
+    )
+
+    texts = [m["text"] for m in conn.messages if m["kind"] == "text"]
+    assert texts[-1] == "part one part two part three and the rest"
+    # Live refreshes stop once the stream is known to be dead: the answer arrives
+    # as one message, not one full copy per interim frame.
+    assert len(texts) == 2, texts
+    assert app._turns == {} or all(t._ended for t in app._turns.values())
