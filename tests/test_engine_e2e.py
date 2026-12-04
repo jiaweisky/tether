@@ -8,6 +8,8 @@ from fakes import FakeAgentClient
 from tether.agent.errors import AgentError
 from tether.agent.events import (
     ATTACHMENT_OMITTED,
+    COMPACTION_ENDED,
+    COMPACTION_STARTED,
     MODEL_SELECTED,
     PERMISSION_ASKED,
     QUESTION_ASKED,
@@ -1547,3 +1549,26 @@ async def test_expired_stream_delivers_answer_as_new_message(tmp_path):
     # as one message, not one full copy per interim frame.
     assert len(texts) == 2, texts
     assert app._turns == {} or all(t._ended for t in app._turns.values())
+
+
+@pytest.mark.asyncio
+async def test_compaction_shows_phase_instead_of_separate_message(tmp_path):
+    config = Config()
+    config.streaming.min_interval_ms = 1
+    app, conn, client = await make_app(tmp_path, config=config)
+    await app._on_message(inbound("hi"))
+    sid = client.prompts[0]["sid"]
+    await app._route_event(Event("e1", TEXT_DELTA, {"delta": "部分回答", "sessionID": sid}))
+    await app._route_event(Event("c1", COMPACTION_STARTED, {"sessionID": sid}))
+    await asyncio.sleep(0.1)
+
+    # The phase rides on the streamed message; no standalone notice is sent.
+    assert "Summarizing earlier messages" in conn.last_text()
+    assert not any("Organizing context" in m["text"] for m in conn.messages)
+
+    await app._route_event(Event("c2", COMPACTION_ENDED, {"sessionID": sid}))
+    await app._route_event(
+        Event("end", SESSION_STATUS, {"sessionID": sid, "status": {"type": "idle"}})
+    )
+    assert "Summarizing earlier messages" not in conn.last_text()
+    assert conn.last_text() == "部分回答"

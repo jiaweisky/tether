@@ -98,3 +98,55 @@ async def test_idle_progress_sets_and_clears_status():
     assert any(not final for final, _ in emits)
     controller.push_text(" more")
     assert controller.live_status() == ""
+
+
+@pytest.mark.asyncio
+async def test_phase_replaces_status_and_clears():
+    emits: list[tuple[bool, str]] = []
+
+    async def emit(final: bool, snapshot: str) -> None:
+        emits.append((final, snapshot))
+
+    controller = StreamingController(emit, interval_s=0.01, idle_progress_s=0.03)
+    controller.push_text("answer")
+    controller.set_phase("Summarizing earlier messages")
+    assert controller.live_status() == "Summarizing earlier messages"
+
+    await asyncio.sleep(0.1)
+    # The generic idle hint must not shadow the named phase.
+    assert controller.live_status() == "Summarizing earlier messages"
+
+    controller.clear_phase()
+    assert controller.live_status() == ""
+
+
+@pytest.mark.asyncio
+async def test_phase_does_not_survive_final_frame():
+    emits: list[tuple[bool, str]] = []
+
+    async def emit(final: bool, snapshot: str) -> None:
+        emits.append((final, snapshot))
+
+    controller = StreamingController(emit, interval_s=0.01)
+    controller.push_text("answer")
+    controller.set_phase("Summarizing earlier messages")
+    await controller.finalize()
+
+    # The phase is transient: the final flush carries only the answer.
+    assert emits[-1] == (True, "answer")
+
+
+@pytest.mark.asyncio
+async def test_activity_clears_phase_left_behind_by_failed_compaction():
+    emits: list[tuple[bool, str]] = []
+
+    async def emit(final: bool, snapshot: str) -> None:
+        emits.append((final, snapshot))
+
+    controller = StreamingController(emit, interval_s=0.01)
+    controller.push_text("answer")
+    controller.set_phase("Summarizing earlier messages")
+
+    # A failed compaction never emits `ended`; the next step must clear it.
+    controller.mark_working()
+    assert controller.live_status() == "🤔 Thinking…"

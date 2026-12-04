@@ -72,6 +72,7 @@ class StreamingController:
         self.reasoning = ""
         self._tool_line: str | None = None
         self._status: str | None = None
+        self._phase: str | None = None
 
         self._dirty = False
         self._closed = False
@@ -119,10 +120,11 @@ class StreamingController:
     def live_status(self) -> str:
         """Transient lines shown while the turn is still working.
 
-        The tool line and the idle "thinking" hint are display-only: they are
-        appended to interim frames and dropped from the final flush.
+        The tool line, the phase line and the idle "thinking" hint are
+        display-only: they are appended to interim frames and dropped from the
+        final flush.
         """
-        parts = [line for line in (self._tool_line, self._status) if line]
+        parts = [line for line in (self._tool_line, self._phase or self._status) if line]
         return "\n".join(parts)
 
     def mark_working(self) -> None:
@@ -131,15 +133,45 @@ class StreamingController:
         Called for ``step.started`` / ``text.started`` / ``reasoning.started``
         (and ``session.status busy``), so the indicator reflects the agent's real
         state instead of only the idle timer.
+
+        Activity also ends any phase: compaction runs between steps, so a step
+        starting means the phase is over — including a compaction that failed
+        and will never emit its ``ended`` event.
         """
         if self._closed or self._live_disabled:
             return
 
+        self._phase = None
         self._status = self._idle_status
         self._dirty = True
         self._idle.clear()
         self._ensure_worker()
         self._wake.set()
+
+    def set_phase(self, text: str) -> None:
+        """Show a named phase (e.g. compacting) instead of the idle hint.
+
+        Rides on the turn's streaming message like "Thinking…" rather than
+        being sent as a separate message, so a phase that starts and ends
+        without new output replaces itself instead of leaving a stray line.
+        """
+        if self._closed:
+            return
+
+        self._phase = text
+        self._status = None
+        self._dirty = True
+        self._idle.clear()
+        self._ensure_worker()
+        self._wake.set()
+
+    def clear_phase(self) -> None:
+        """Drop the phase line; the next frame no longer shows it."""
+        if self._phase is None:
+            return
+
+        self._phase = None
+        self._invalidate()
 
     def _invalidate(self) -> None:
         self._status = None
@@ -192,7 +224,9 @@ class StreamingController:
         if self._closed or self._live_disabled or self._wake.is_set() or not self.snapshot():
             return
 
-        self._status = self._idle_status
+        # A named phase is more specific than the generic hint; never shadow it.
+        if self._phase is None:
+            self._status = self._idle_status
 
         try:
             await self._emit(False, self.snapshot())

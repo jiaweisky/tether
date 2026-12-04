@@ -104,6 +104,10 @@ _OMIT_REASONS = {
     "url_not_allowed": "a caller-supplied url is not allowed",
 }
 
+# Shown in place of "Thinking…" while the agent compacts the conversation.
+# Says what is happening ("summarize") rather than the jargon ("compact").
+_COMPACTING_STATUS = "📝 Summarizing earlier messages…"
+
 FinishCb = Callable[["TurnEngine"], Awaitable[None]]
 EventHandler = Callable[[Any], Awaitable[None]]
 
@@ -415,11 +419,16 @@ class TurnEngine:
         )
 
     async def _on_compaction_started(self, data: EmptyData) -> None:
-        await self._send_notice("🧹 Organizing context…")
+        # Compaction can be retried several times in one turn; a phase line on
+        # the streamed message sets itself, so repeats are harmless.
+        log.info("compaction_started", conversation=self.conv.key)
+        self.controller.set_phase(_COMPACTING_STATUS)
 
     async def _on_compaction_ended(self, data: EmptyData) -> None:
         # A summary can drop the identity preamble, so refresh it next turn.
         self.route.context_dirty = True
+        log.info("compaction_ended", conversation=self.conv.key)
+        self.controller.clear_phase()
 
     async def _on_status(self, data: TurnStatusData) -> None:
         status = data.status

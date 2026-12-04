@@ -147,6 +147,7 @@
 | 2026-10-17 | **Tool asks are auto-answered by default**: Tether's default `permissions.auto` is now `once` for every action (including `default`), so agentd's asks do not create avoidable HITL cards; the security boundary is agentd's sandbox + `inboundPermissions`. `ask`/`reject` remain opt-in. **webfetch** runs in-process and is not covered by `network: no-egress`, so agentd must deny it when not needed. |
 | 2026-10-17 | **State DB is per-config and locked**: the default is now `<config dir>/.tether/<config name>/state.sqlite3` (e.g. `.tether/config/state.sqlite3`) instead of the shared `~/.tether/tether.sqlite3`; `--db` still overrides. An exclusive `<db>.lock` makes a second bridge process fail at startup instead of sharing routes/WeChat state. Existing deployments must move their DB or pass `--db` to the old path. |
 | 2026-10-17 | §2.5/§2.6/§2.7/§2.8/§3.1/§3.2/§3.6/§5.4/§6.6/§8/§9/§10/§11/§13/§14/§15: **WeChat multi-account** — one WeChat channel may now run several logged-in accounts. Each account is a **connector instance** with an `account` dimension in `Conversation.key`, its own `cred_path`, token-independent binding record, long-poll cursor, `context_token` cache, identity and failure state. Login is per account (`tether login wechat --account <id>` / `/login wechat <id>`, admin + direct chat only). Login admission is **default-deny** for new bindings: a scan completes only if the returned `ilink_bot_id` is already bound to the target slot (re-login) or listed in `login.allow`; the first bind needs CLI `--allow-new` or a pre-added id. Login controls: `channels.wechat.accounts[].login`, global `login.enabled`, and the `login.allow` allowlist; `accounts[].enabled` only decides whether the account runs. An expired token (`errcode -14`) takes down only that account (`login_required`); duplicate `ilink_bot_id`s are rejected at startup; login policy is hot-reloadable while the account list/credentials still need a restart. The legacy single-account `cred_path` remains a shorthand for one implicit account whose `Conversation.key` is unchanged. |
+| 2026-12-04 | §6.7/§16: compaction is shown as a **transient phase line** ("📝 Summarizing earlier messages…", replacing "Thinking…") refreshed on the turn's streamed message, not a standalone "Organizing context…" notice; `compaction.started/ended` are now logged |
 
 ---
 
@@ -1816,7 +1817,8 @@ Key points:
 - On receiving a message, immediately reply with a placeholder "🤔 Thinking…" (or typing/👀, depending on capability) — to avoid a feeling of waiting.
 - Tool execution: when `show_tools: true`, merge consecutive calls into a lightweight line "🔧 Using `<tool>`", without flooding the screen.
 - Retry: `session.status.retry` → "Model busy, retrying (N)".
-- Compaction: `compaction.started/ended` → "Organizing context…".
+- Compaction: `compaction.started/ended` → a transient status line in the streamed message (replaces "Thinking…"),
+  e.g. "📝 Summarizing earlier messages…", not a standalone notice.
 - Long silence: no output for more than `idle_progress_ms` → progress hint (see §6.2).
 
 **Reasoning process (`streaming.show_reasoning`, default `false`)**:
@@ -2523,7 +2525,7 @@ Confirm item by item for each platform:
 | `session.next.attachment.omitted` | Yes | name, mime, reason | "Attachment `<name>` not sent to the model due to `<reason>`" |
 | `session.next.prompt.admitted` | Yes | messageID, prompt | Ignorable (admission confirmation) |
 | `session.next.title.updated` | Yes | title | Optionally sync the session title |
-| `session.next.compaction.started/ended` (+ `delta` live-only) | Yes | reason/text | "Organizing context…" |
+| `session.next.compaction.started/ended` (+ `delta` live-only) | Yes | reason/text | Transient status line "📝 Summarizing earlier messages…" in the streamed message |
 | `session.status` | **No** | status{type: idle/busy/retry, attempt, message, action, next} | idle→turn ends, flush; retry→retry notice |
 | `permission.v2.asked` | **No** | id, sessionID, action, resources, save, metadata, source | Card/numbered options → reply to `…/permission/{id}/reply` |
 | `permission.v2.replied` | No | requestID, reply | Close the interaction state |
